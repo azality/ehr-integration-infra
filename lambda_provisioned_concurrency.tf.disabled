@@ -1,0 +1,23 @@
+# Example configuration for provisioned concurrency on an AWS Lambda function
+#
+# This resource allocates provisioned concurrency for the specified Lambda
+# function and qualifier.  Provisioned concurrency helps mitigate cold
+# starts by keeping a number of execution environments warm and ready to
+# respond instantly【76998416162101†L110-L116】.
+
+variable "lambda_function_name" {
+  description = "Name of the Lambda function to configure provisioned concurrency for"
+  type        = string
+}
+
+variable "lambda_provisioned_concurrency" {
+  description = "Number of provisioned concurrent executions"
+  type        = number
+  default     = 5
+}
+
+resource "aws_lambda_provisioned_concurrency_config" "azality" {
+  function_name                     = var.lambda_function_name
+  qualifier                         = "$LATEST"
+  provisioned_concurrent_executions = var.lambda_provisioned_concurrency
+}

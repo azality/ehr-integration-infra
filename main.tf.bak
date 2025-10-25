@@ -1,0 +1,258 @@
+terraform {
+  required_version = ">= 1.3.0"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = var.region
+}
+
+# Create an S3 bucket for ALB access logs with a lifecycle rule
+resource "aws_s3_bucket" "alb_logs" {
+  bucket = var.log_bucket_name
+
+  lifecycle_rule {
+    id      = "expire_logs"
+    enabled = true
+    expiration {
+      days = 90
+    }
+    transition {
+      days          = 30
+      storage_class = "GLACIER_IR"
+    }
+  }
+
+  tags = {
+    Name = var.log_bucket_name
+  }
+}
+
+# Security group for the ALB allowing HTTPS traffic from anywhere
+resource "aws_security_group" "alb" {
+  name        = "${var.alb_name}-sg"
+  description = "Security group for the Mirth ALB"
+  vpc_id      = var.vpc_id
+
+  ingress {
+    description = "Allow HTTPS from anywhere"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "Allow all outbound"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.alb_name}-sg"
+  }
+}
+
+# Security group for the Mirth EC2 instance allowing only ALB traffic on 7070‑7072
+resource "aws_security_group" "mirth" {
+  name        = "mirth-sg"
+  description = "Security group for Mirth EC2 instance"
+  vpc_id      = var.vpc_id
+
+  ingress {
+    description     = "Allow Mirth ports from ALB"
+    from_port       = 7070
+    to_port         = 7072
+    protocol        = "tcp"
+    security_groups = [aws_security_group.alb.id]
+  }
+
+  egress {
+    description = "Allow all outbound"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "mirth-sg"
+  }
+}
+
+# Application Load Balancer
+resource "aws_lb" "mirth" {
+  name               = var.alb_name
+  load_balancer_type = "application"
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = var.public_subnets
+
+  access_logs {
+    bucket  = aws_s3_bucket.alb_logs.id
+    enabled = true
+  }
+
+  tags = {
+    Name = var.alb_name
+  }
+}
+
+# Target groups for the three Mirth services
+resource "aws_lb_target_group" "patient" {
+  name        = "tg-patient-7070"
+  port        = 7070
+  protocol    = "HTTP"
+  target_type = "instance"
+  vpc_id      = var.vpc_id
+
+  health_check {
+    protocol            = "HTTP"
+    path                = "/hc"
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+  }
+
+  tags = {
+    Name = "tg-patient-7070"
+  }
+}
+
+resource "aws_lb_target_group" "create" {
+  name        = "tg-create-7071"
+  port        = 7071
+  protocol    = "HTTP"
+  target_type = "instance"
+  vpc_id      = var.vpc_id
+
+  health_check {
+    protocol            = "HTTP"
+    path                = "/hc"
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+  }
+
+  tags = {
+    Name = "tg-create-7071"
+  }
+}
+
+resource "aws_lb_target_group" "update" {
+  name        = "tg-update-7072"
+  port        = 7072
+  protocol    = "HTTP"
+  target_type = "instance"
+  vpc_id      = var.vpc_id
+
+  health_check {
+    protocol            = "HTTP"
+    path                = "/hc"
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+  }
+
+  tags = {
+    Name = "tg-update-7072"
+  }
+}
+
+# Attach the EC2 instance to each target group
+resource "aws_lb_target_group_attachment" "patient" {
+  target_group_arn = aws_lb_target_group.patient.arn
+  target_id        = var.mirth_instance_id
+  port             = 7070
+}
+
+resource "aws_lb_target_group_attachment" "create" {
+  target_group_arn = aws_lb_target_group.create.arn
+  target_id        = var.mirth_instance_id
+  port             = 7071
+}
+
+resource "aws_lb_target_group_attachment" "update" {
+  target_group_arn = aws_lb_target_group.update.arn
+  target_id        = var.mirth_instance_id
+  port             = 7072
+}
+
+# HTTPS listener on port 443
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.mirth.arn
+  port              = 443
+  protocol          = "HTTPS"
+  certificate_arn   = var.acm_certificate_arn
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-Res-2021-06"
+
+  default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "application/json"
+      status_code  = "404"
+      message_body = "{\"error\":\"Not Found\"}"
+    }
+  }
+}
+
+# Listener rules for routing paths to the appropriate target group
+resource "aws_lb_listener_rule" "patient" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 10
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.patient.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/patientDetails*"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "create" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 20
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.create.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/createAppointment*"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "update" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 30
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.update.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/updateAppointment*"]
+    }
+  }
+}

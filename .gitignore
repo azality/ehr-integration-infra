@@ -1,0 +1,17 @@
+﻿# Terraform build artifacts
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Optional: keep tfvars local (uncomment to ignore them)
+# *.tfvars
+
+# OS & editor cruft
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1 @@
+# The DNS name output for the Application Load Balancer is defined in alb.tf; removed duplicate here.
